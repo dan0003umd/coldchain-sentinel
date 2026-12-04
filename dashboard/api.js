@@ -53,7 +53,7 @@ async function callApi(method, path, body) {
 
 // 1. all incidents (left list)            GET /incidents
 async function listIncidents() {
-  if (USE_MOCK) return incidents;
+  if (USE_MOCK) return JSON.parse(JSON.stringify(incidents)); // a copy, like a real API response
   return (await callApi("GET", "/incidents?limit=100")).items;
 }
 

@@ -13,7 +13,8 @@ It does **not** include, and these are separate follow-ups:
 
 | Resource | Purpose |
 | --- | --- |
-| `ReviewerUserPool` | List of allowed users. Admin-created accounts only (no self sign-up), email sign-in, 12-character minimum password |
+| `ReviewerUserPool` | List of allowed users. Self sign-up from the dashboard (UMD emails only, confirmed with an emailed code) plus admin-created accounts, email sign-in, 12-character minimum password |
+| `PreSignUpFunction` | Cognito pre sign-up trigger. Rejects self-registration unless the email ends in `@umd.edu` or `@terpmail.umd.edu` (`ALLOWED_EMAIL_DOMAINS`). Admin-created accounts are not checked |
 | `ReviewerUserPoolClient` | App client for the dashboard. No client secret, SRP sign-in, 1-hour ID and access tokens, 1-day refresh token |
 | `ReviewerGroup` | Group named `reviewers` |
 
@@ -106,6 +107,23 @@ With a REST API and this authorizer:
 - The dashboard sends the **ID token** in the `Authorization` header. Calls without a valid token get 401.
 - Lambdas can read the reviewer's email from `event.requestContext.authorizer.claims.email` to record who added a note or overrode an action.
 - The `cognito:groups` claim is in the same `claims` object. It may arrive as a string rather than a list, so parse it carefully when enforcing the `reviewers` group.
+
+## Self-registration
+
+The dashboard sign-in page has **Create an account**:
+
+1. The person enters a UMD email and a password (12+ characters, upper-case, lower-case, number).
+2. `PreSignUpFunction` rejects any other email domain.
+3. Cognito emails a 6-digit code; the person enters it on the dashboard (there is a "Send a new code" link). This also verifies the email, so password recovery works for these accounts.
+4. They are signed in straight away with **view-only** access: they can see incidents, readings and history, but the API returns 403 for notes and overrides.
+5. To make them a reviewer, add them to the group, then they sign out and in again:
+
+```
+aws cognito-idp admin-add-user-to-group --user-pool-id <ReviewerUserPoolId> \
+  --username <their email> --group-name reviewers
+```
+
+Cognito's default email sender allows only a small number of emails per day, which is enough for the class demo. To remove an account: `aws cognito-idp admin-delete-user --user-pool-id <ReviewerUserPoolId> --username <email>`.
 
 ## Hand-off to the dashboard
 

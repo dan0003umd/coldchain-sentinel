@@ -697,11 +697,15 @@ Resources:
     Properties:
       UserPoolName: !Sub ${AWS::StackName}-reviewers
       AdminCreateUserConfig:
-        AllowAdminCreateUserOnly: true
+        AllowAdminCreateUserOnly: false   # self sign-up on; PreSignUpFunction limits it to UMD emails
       UsernameAttributes:
         - email
       AutoVerifiedAttributes:
         - email
+      VerificationMessageTemplate:
+        DefaultEmailOption: CONFIRM_WITH_CODE
+        EmailSubject: Your ColdChain Sentinel verification code
+        EmailMessage: 'Your ColdChain Sentinel verification code is {####}'
       Policies:
         PasswordPolicy:
           MinimumLength: 12
@@ -713,6 +717,22 @@ Resources:
         RecoveryMechanisms:
           - Name: verified_email
             Priority: 1
+
+  PreSignUpFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: Allows dashboard self-registration only with a UMD email address.
+      CodeUri: src/presignup/
+      Handler: app.handler
+      Environment:
+        Variables:
+          ALLOWED_EMAIL_DOMAINS: umd.edu,terpmail.umd.edu
+      Events:
+        SignUp:
+          Type: Cognito
+          Properties:
+            UserPool: !Ref ReviewerUserPool
+            Trigger: PreSignUp
 
   ReviewerUserPoolClient:
     Type: AWS::Cognito::UserPoolClient
