@@ -115,6 +115,10 @@ function buildTimeline(d) {
 let chart = null; // keep the chart so we can delete it before drawing a new one
 
 function drawChart(data) {
+  if (typeof Chart === "undefined") { // library failed to load: show the rest of the page anyway
+    document.querySelector(".chart-box").innerHTML = `<p class="muted">Chart unavailable (chart library did not load).</p>`;
+    return;
+  }
   const labels = data.map((r) => new Date(r.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
   const temps = data.map((r) => r.temp_c);
 

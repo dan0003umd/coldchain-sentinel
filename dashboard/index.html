@@ -79,10 +79,11 @@
   <!-- pop-up alerts for new incidents and status changes (filled by app.js) -->
   <div id="toasts" aria-live="polite"></div>
 
+  <!-- Libraries are kept in vendor/ so the page works on networks that block CDNs (see vendor/README.md) -->
   <!-- Chart.js draws the temperature chart -->
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="vendor/chart-4.4.1.umd.min.js"></script>
   <!-- Cognito sign-in library -->
-  <script src="https://cdn.jsdelivr.net/npm/amazon-cognito-identity-js@6.3.12/dist/amazon-cognito-identity.min.js"></script>
+  <script src="vendor/amazon-cognito-identity-6.3.12.min.js"></script>
   <script src="mock-data.js"></script>
   <script src="api.js"></script>
   <script src="auth.js"></script>
