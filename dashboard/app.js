@@ -2,6 +2,20 @@
 let currentFilter = "ALL";
 let selectedShipment = null;
 let allIncidents = []; // filled by listIncidents() from api.js
+let isReviewer = true;  // false = signed in but not in the "reviewers" group (view-only)
+
+// ----- keeping the dashboard in sync -----
+const REFRESH_SECONDS = 30;  // how often to check for new alerts and status changes
+let refreshTimer = null;
+let syncing = false;
+let lastDetailKey = "";      // what the open incident looked like when it was last drawn
+let unseenAlerts = 0;        // shown in the browser tab title until the page is looked at
+
+// characters that are unsafe to put straight into HTML (notes are typed by people)
+function esc(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
 
 // readable names for issue types and actions
 const ISSUE_LABEL = {
@@ -36,11 +50,11 @@ function renderList() {
   }
 
   list.innerHTML = visible.map((inc) => `
-    <li class="incident ${inc.shipment_id === selectedShipment ? "selected" : ""}"
-        data-shipment="${inc.shipment_id}">
-      <span class="badge ${inc.status}">${inc.status}</span>
-      <b>${inc.shipment_id}</b> · ${inc.sensor_id}<br>
-      <small>${ISSUE_LABEL[inc.issue_type]}</small>
+    <li class="incident ${inc.shipment_id === selectedShipment ? "selected" : ""} ${flashing.has(inc.shipment_id) ? "flash" : ""}"
+        data-shipment="${esc(inc.shipment_id)}">
+      <span class="badge ${esc(inc.status)}">${esc(inc.status)}</span>
+      <b>${esc(inc.shipment_id)}</b> · ${esc(inc.sensor_id)}<br>
+      <small>${esc(ISSUE_LABEL[inc.issue_type] || inc.issue_type)}</small>
     </li>
   `).join("");
 }
@@ -91,8 +105,8 @@ function buildTimeline(d) {
   return events.map((e) => `
     <li class="tl ${e.type}">
       <span class="tl-time">${formatTime(e.ts)}</span>
-      <b>${e.title}</b>
-      <div class="muted">${e.body}</div>
+      <b>${esc(e.title)}</b>
+      <div class="muted">${esc(e.body)}</div>
     </li>
   `).join("");
 }
@@ -150,6 +164,8 @@ async function renderDetail(shipmentId) {
     return;
   }
   const inc = d.incident;
+  if (shipmentId !== selectedShipment) return; // user clicked another incident while this loaded
+  lastDetailKey = JSON.stringify([d, data]);
 
   // facts that depend on the issue type
   const extra = inc.issue_type === "sustained_excursion"
@@ -158,10 +174,10 @@ async function renderDetail(shipmentId) {
        <div><span>Quiet for</span><b>${inc.silent_for_seconds}s (limit 90s)</b></div>`;
 
   panel.innerHTML = `
-    <span class="badge ${inc.status}">${inc.status}</span>
-    <p class="muted">${ISSUE_LABEL[inc.issue_type]}</p>
-    <h2>${inc.shipment_id}</h2>
-    <p class="muted">Sensor ${inc.sensor_id} · Incident ${inc.incident_id}</p>
+    <span class="badge ${esc(inc.status)}">${esc(inc.status)}</span>
+    <p class="muted">${esc(ISSUE_LABEL[inc.issue_type] || inc.issue_type)}</p>
+    <h2>${esc(inc.shipment_id)}</h2>
+    <p class="muted">Sensor ${esc(inc.sensor_id)} · Incident ${esc(inc.incident_id)}</p>
 
     <div class="facts">
       <div><span>Opened</span><b>${formatTime(inc.opened_at)}</b></div>
@@ -180,6 +196,13 @@ async function renderDetail(shipmentId) {
       </div>
 
       <div>
+        ${isReviewer ? "" : `
+        <div class="box view-only">
+          <b>View-only access</b>
+          <p class="muted small">You can see incidents, readings and history. To add notes or override a
+          status, ask a team admin to add you to the <b>reviewers</b> group, then sign out and in again.</p>
+        </div>`}
+        <div ${isReviewer ? "" : "hidden"}>
         <h3>Override status</h3>
         <form id="override-form" class="box">
           <p class="muted small">Use this when you know better than the automated workflow.</p>
@@ -196,6 +219,7 @@ async function renderDetail(shipmentId) {
           <textarea name="text" rows="2" placeholder="Add a note for other reviewers" required></textarea>
           <button type="submit" class="btn">Add note</button>
         </form>
+        </div>
       </div>
     </div>
   `;
@@ -209,7 +233,7 @@ async function renderDetail(shipmentId) {
     try {
       await addNote(inc.incident_id, text, author); // api.js saves it
     } catch (err) { return alertError(err); }
-    renderDetail(inc.shipment_id);                  // redraw so the note shows in the history
+    await renderDetail(inc.shipment_id);            // redraw so the note shows in the history
   });
 
   // ----- override the status -----
@@ -222,8 +246,8 @@ async function renderDetail(shipmentId) {
     try {
       await overrideStatus(inc.shipment_id, inc.incident_id, newStatus, reason, author); // api.js saves it
     } catch (err) { return alertError(err); }
-    await loadIncidents();          // badge on the left changes
-    renderDetail(inc.shipment_id);  // badge + history on the right change
+    await syncIncidents({ quiet: true }); // badge on the left changes (no pop-up for your own change)
+    await renderDetail(inc.shipment_id);  // badge + history on the right change
   });
 
   drawChart(data); // the canvas exists now, so draw the chart
@@ -246,9 +270,7 @@ document.getElementById("filters").addEventListener("click", (e) => {
 document.getElementById("incident-list").addEventListener("click", (e) => {
   const item = e.target.closest(".incident");
   if (!item) return;
-  selectedShipment = item.dataset.shipment;
-  renderList();
-  renderDetail(selectedShipment);
+  openIncident(item.dataset.shipment);
 });
 
 // show an API error above the list (e.g. "Only reviewers can do this")
@@ -258,43 +280,241 @@ function alertError(err) {
   setTimeout(() => document.getElementById("api-error")?.remove(), 5000);
 }
 
-// ----- load incidents from api.js, then draw the list -----
-async function loadIncidents() {
+// ----- sync: load incidents, then tell the user what changed -----
+const flashing = new Set(); // rows highlighted for a few seconds after a change
+
+// quiet = update silently (first load, or right after your own override)
+async function syncIncidents({ quiet = false } = {}) {
+  if (syncing) return;
+  syncing = true;
+  const status = document.getElementById("sync-status");
   try {
-    allIncidents = await listIncidents();
+    const fresh = await listIncidents();
+    if (!quiet && syncIncidents.loadedOnce) announceChanges(allIncidents, fresh);
+    syncIncidents.loadedOnce = true; // the first successful load is never announced
+    allIncidents = fresh;
+    renderList();
+    status.textContent = `Updated ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })} · checks every ${REFRESH_SECONDS}s`;
+    status.classList.remove("error-text");
+    await refreshOpenIncident();
   } catch (err) {
-    document.getElementById("incident-list").innerHTML = `<li class="error">${err.message}</li>`;
-    return;
+    if (allIncidents.length === 0) {
+      document.getElementById("incident-list").innerHTML = `<li class="error">${esc(err.message)}</li>`;
+    }
+    status.textContent = `Couldn't refresh (${err.message}). Trying again in ${REFRESH_SECONDS}s.`;
+    status.classList.add("error-text");
+  } finally {
+    syncing = false;
   }
-  renderList();
 }
 
-// ----- sign-in / sign-out -----
+// kept for older callers
+async function loadIncidents() { return syncIncidents({ quiet: true }); }
+
+// compare the old and new lists; pop up new incidents and status changes
+function announceChanges(before, after) {
+  const old = new Map(before.map((i) => [i.shipment_id, i]));
+  for (const inc of after) {
+    const prev = old.get(inc.shipment_id);
+    let message = null;
+    let kind = "info";
+    if (!prev || prev.incident_id !== inc.incident_id) {
+      message = `New alert: ${inc.shipment_id} · ${ISSUE_LABEL[inc.issue_type] || inc.issue_type}`;
+      kind = "new";
+    } else if (prev.status !== inc.status) {
+      message = `${inc.shipment_id}: ${prev.status} → ${inc.status}`;
+      kind = inc.status === "RESOLVED" ? "good" : inc.status === "ESCALATED" ? "bad" : "info";
+    }
+    if (message) {
+      showToast(message, kind, inc.shipment_id);
+      flashing.add(inc.shipment_id);
+      setTimeout(() => { flashing.delete(inc.shipment_id); renderList(); }, 6000);
+    }
+  }
+}
+
+// small pop-up in the corner; click it to open that incident
+function showToast(message, kind, shipmentId) {
+  const box = document.getElementById("toasts");
+  const toast = document.createElement("button");
+  toast.className = `toast ${kind}`;
+  toast.textContent = message;
+  toast.addEventListener("click", () => { toast.remove(); openIncident(shipmentId); });
+  box.prepend(toast);
+  while (box.children.length > 4) box.lastChild.remove();
+  setTimeout(() => toast.remove(), 10000);
+  if (document.hidden) {
+    unseenAlerts += 1;
+    document.title = `(${unseenAlerts}) ColdChain Sentinel`;
+  }
+}
+
+// redraw the open incident if it changed, unless the user is typing a note or reason
+async function refreshOpenIncident() {
+  if (!selectedShipment) return;
+  if (!allIncidents.some((i) => i.shipment_id === selectedShipment)) return;
+  const typing = [...document.querySelectorAll("#detail textarea")].some((t) => t.value.trim() !== "");
+  if (typing) return; // try again on the next sync
+  let d, data;
+  try {
+    d = await getIncident(selectedShipment);
+    data = await getReadings(selectedShipment);
+  } catch { return; }
+  if (JSON.stringify([d, data]) !== lastDetailKey) await renderDetail(selectedShipment);
+}
+
+function openIncident(shipmentId) {
+  selectedShipment = shipmentId;
+  renderList();
+  renderDetail(shipmentId);
+}
+
+function startAutoRefresh() {
+  stopAutoRefresh();
+  refreshTimer = setInterval(() => { if (!document.hidden) syncIncidents(); }, REFRESH_SECONDS * 1000);
+}
+function stopAutoRefresh() {
+  if (refreshTimer) clearInterval(refreshTimer);
+  refreshTimer = null;
+}
+
+// coming back to the tab: check right away and clear the "(2)" in the tab title
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden || document.getElementById("app").hidden) return;
+  unseenAlerts = 0;
+  document.title = "ColdChain Sentinel";
+  syncIncidents();
+});
+
+document.getElementById("refresh-btn").addEventListener("click", () => syncIncidents());
+
+// ----- sign-in / registration / sign-out -----
+let pendingEmail = "";     // account waiting for its email code
+let pendingPassword = "";  // kept in memory only, to sign in right after confirming
+
+function showForm(id) {
+  for (const f of document.querySelectorAll("#login-screen form")) {
+    f.hidden = f.id !== id;
+    f.querySelector("[data-error]").hidden = true;
+    const ok = f.querySelector("[data-ok]");
+    if (ok) ok.hidden = true;
+  }
+  if (id === "confirm-form") document.getElementById("confirm-email").textContent = pendingEmail;
+}
+
+function formError(form, message) {
+  const box = form.querySelector("[data-error]");
+  box.textContent = message;
+  box.hidden = false;
+}
+
 function showLogin() {
+  stopAutoRefresh();
+  allIncidents = [];
+  selectedShipment = null;
+  syncIncidents.loadedOnce = false;
+  document.getElementById("detail").innerHTML = `<p class="muted">Select an incident to see its details.</p>`;
   document.getElementById("app").hidden = true;
   document.getElementById("user-box").hidden = true;
   document.getElementById("login-screen").hidden = false;
+  showForm("login-form");
 }
 
-function showApp(email) {
+async function showApp(email) {
+  isReviewer = USE_MOCK ? true : await currentIsReviewer();
   document.getElementById("login-screen").hidden = true;
   document.getElementById("app").hidden = false;
   document.getElementById("user-box").hidden = false;
-  document.getElementById("user-name").textContent = email;
-  loadIncidents();
+  document.getElementById("user-name").textContent = isReviewer ? email : `${email} (view-only)`;
+  await syncIncidents({ quiet: true });
+  startAutoRefresh();
 }
+
+// links like "Create an account" / "Sign in"
+document.getElementById("login-screen").addEventListener("click", (e) => {
+  const link = e.target.closest("[data-show]");
+  if (!link) return;
+  e.preventDefault();
+  showForm(link.dataset.show);
+});
 
 document.getElementById("login-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const errorBox = document.getElementById("login-error");
-  errorBox.hidden = true;
+  const form = e.target;
+  const email = form.email.value.trim();
+  const password = form.password.value;
   try {
-    const email = await signIn(e.target.email.value.trim(), e.target.password.value);
-    e.target.password.value = "";
+    await signIn(email, password);
+    form.password.value = "";
     showApp(email);
   } catch (err) {
-    errorBox.textContent = err.message;
-    errorBox.hidden = false;
+    if (err.code === "UserNotConfirmedException") { // registered but never entered the code
+      pendingEmail = email;
+      pendingPassword = password;
+      showForm("confirm-form");
+      return;
+    }
+    formError(form, err.message);
+  }
+});
+
+document.getElementById("register-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const form = e.target;
+  const email = form.email.value.trim().toLowerCase();
+  const password = form.password.value;
+  if (!/@(terpmail\.)?umd\.edu$/.test(email)) return formError(form, "Please use your @umd.edu or @terpmail.umd.edu email.");
+  if (password !== form.password2.value) return formError(form, "The two passwords don't match.");
+  if (password.length < 12 || !/[a-z]/.test(password) || !/[A-Z]/.test(password) || !/[0-9]/.test(password)) {
+    return formError(form, "Password needs at least 12 characters, with an upper-case letter, a lower-case letter and a number.");
+  }
+  const button = form.querySelector("button[type=submit]");
+  button.disabled = true;
+  try {
+    await signUp(email, password);
+    pendingEmail = email;
+    pendingPassword = password;
+    form.reset();
+    showForm("confirm-form");
+  } catch (err) {
+    formError(form, err.code === "UsernameExistsException"
+      ? "An account with this email already exists. Sign in instead, or use “Forgot password” with the admin."
+      : err.message);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+document.getElementById("confirm-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const form = e.target;
+  try {
+    await confirmSignUp(pendingEmail, form.code.value.trim());
+  } catch (err) {
+    return formError(form, err.message);
+  }
+  form.reset();
+  try {
+    await signIn(pendingEmail, pendingPassword); // sign straight in after confirming
+    pendingPassword = "";
+    showApp(pendingEmail);
+  } catch {
+    pendingPassword = "";
+    showForm("login-form"); // confirmed, but sign in by hand
+  }
+});
+
+document.getElementById("resend-code").addEventListener("click", async (e) => {
+  e.preventDefault();
+  const form = document.getElementById("confirm-form");
+  form.querySelector("[data-error]").hidden = true;
+  try {
+    await resendCode(pendingEmail);
+    const ok = form.querySelector("[data-ok]");
+    ok.textContent = "A new code is on its way.";
+    ok.hidden = false;
+  } catch (err) {
+    formError(form, err.message);
   }
 });
 
