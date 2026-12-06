@@ -37,6 +37,7 @@ samconfig.toml         # saved deploy settings
 src/validate/app.py    # validates readings, drops invalid and duplicate ones
 src/detect/app.py      # sustained-vs-spike logic, opens incidents, tracks last-seen, starts workflow
 src/silence/app.py     # scheduled check for silent sensors, opens incidents, starts workflow
+src/presignup/app.py   # Cognito pre sign-up check: dashboard registration only with UMD emails
 src/workflow/app.py    # workflow steps: record action, follow-up check, resolve or escalate
 src/reviewer/app.py    # Cognito-protected reviewer API: incidents, detail, readings, notes, override
 dashboard/             # reviewer dashboard (index.html, app.js, api.js, auth.js); runs on mock data locally
@@ -116,15 +117,21 @@ the separate IAM permissions required by the person or CI identity deploying the
 
 ### Reviewer dashboard and Cognito
 
-The stack creates an admin-managed Cognito user pool, an app client and a `reviewers` group
+The stack creates a Cognito user pool, an app client and a `reviewers` group
 (see `docs/auth.md`), a Cognito authorizer on every reviewer API route, and a private S3 bucket
 served through CloudFront Origin Access Control. The dashboard is in `dashboard/`; the API
 handlers are in `src/reviewer/app.py`. Adding notes and overriding a status require the
 `reviewers` group.
 
 To give a reviewer access, follow "Create a reviewer" in `docs/auth.md` (set a permanent password
-and add the user to the `reviewers` group). Self-registration is disabled. The dashboard signs in
-with `amazon-cognito-identity-js` (SRP), so no hosted-UI domain is needed.
+and add the user to the `reviewers` group). People can also register on the dashboard with a UMD
+email (confirmed by an emailed code); they get view-only access until an admin adds them to
+`reviewers` (see "Self-registration" in `docs/auth.md`). The dashboard signs in with
+`amazon-cognito-identity-js` (SRP), so no hosted-UI domain is needed.
+
+The dashboard checks for new incidents and status changes every 30 seconds (and when the tab is
+opened again), shows a pop-up for each change, and refreshes the open incident unless a note is
+being typed.
 
 Opened as a local file, the dashboard runs on mock data (`USE_MOCK` in `dashboard/api.js`).
 

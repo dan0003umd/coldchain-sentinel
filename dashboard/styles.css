@@ -72,5 +72,33 @@ body { margin: 0; font-family: Arial, sans-serif; background: #f4f6f8; color: #1
 .error { color: #c53030; background: #fde8e8; padding: 8px 10px; border-radius: 6px; margin: 0; }
 [hidden] { display: none !important; }
 
+/* incidents header + sync status */
+.panel-head { display: flex; justify-content: space-between; align-items: center; }
+.panel-head h2 { margin: 0; }
+.small-btn { padding: 4px 10px; font-size: 12px; }
+#sync-status { margin: 6px 0 10px; }
+.error-text { color: #c53030; }
+
+/* row highlighted after a change */
+.incident.flash { animation: flash 6s ease-out; }
+@keyframes flash { 0%, 40% { background: #fff4cc; } 100% { background: transparent; } }
+
+/* pop-up alerts */
+#toasts { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 8px; z-index: 10; max-width: calc(100vw - 32px); }
+.toast { font: inherit; text-align: left; cursor: pointer; border: 0; border-left: 4px solid #0f6e8c;
+  background: #15202b; color: white; padding: 10px 14px; border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.2); }
+.toast.new { border-left-color: #b7791f; }
+.toast.bad { border-left-color: #c53030; }
+.toast.good { border-left-color: #2f855a; }
+
+/* sign-up / confirm forms */
+.login-card h2, .login-card p { margin: 0; }
+.login-card a { color: #0f6e8c; }
+.ok { color: #2f855a; background: #e3f4ea; padding: 8px 10px; border-radius: 6px; margin: 0; }
+
+/* view-only notice for people not in the reviewers group */
+.view-only { border-left: 3px solid #b7791f; margin-bottom: 16px; }
+.view-only p { margin: 6px 0 0; }
+
 /* phone layout: stack the panels */
 @media (max-width: 800px) { .layout, .two-col { grid-template-columns: 1fr; } }
