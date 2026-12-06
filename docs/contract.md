@@ -24,7 +24,8 @@
 - Common fields: incident_id (uuid), issue_type, status, sensor_id, opened_at; closed_at once the workflow finishes
 - sustained_excursion: also trigger_seq_no, trigger_temp_c, readings_considered
 - sensor_silence: also last_seen_at, silent_for_seconds
-- status: OPEN -> RESOLVED or ESCALATED (set by the workflow). ESCALATED blocks new incidents until a reviewer resolves it.
+- status: OPEN -> RESOLVED or ESCALATED (set by the workflow or by a reviewer override). ESCALATED blocks new incidents until a reviewer resolves it.
+- Set by a reviewer override: overridden_by (email), overridden_at, and workflow_status (the status before the first override, so the workflow's decision is kept).
 - The next incident overwrites a RESOLVED one, so history lives in actions and followups (keyed by incident_id).
 
 ### sensors
@@ -36,8 +37,9 @@
 ### followups
 - Key: incident_id (HASH), check_ts (RANGE); fields: attempt, problem_still_present, detail
 
-### notes (planned, for the reviewer dashboard)
-- Key: incident_id (HASH), note_ts (RANGE); fields: author, text, override_flag
+### notes (implemented, written by the reviewer API)
+- Key: incident_id (HASH), note_ts (RANGE); fields: author (reviewer email), text, override_flag
+- override_flag is true for the note an override writes; its text is "Status set to <STATUS>: <reason>".
 
 ## Response flow (implemented, Step Functions IncidentWorkflow)
 New incident starts the workflow with: shipment_id, incident_id, issue_type, sensor_id, attempt 0, wait_seconds 30.
@@ -48,6 +50,24 @@ New incident starts the workflow with: shipment_id, incident_id, issue_type, sen
 5. Problem gone -> incident RESOLVED. Still present and attempt < 1 -> attempt + 1, wait, check again. Otherwise -> ESCALATED.
 The status update is conditional on the incident still being OPEN with the same incident_id, so a reviewer
 override (setting another status) is not overwritten by the workflow.
+
+## Reviewer API (API Gateway REST API, stage prod)
+Access: every endpoint is protected by a Cognito authorizer, so only signed-in users can call the API (otherwise 401).
+Writing notes and overriding a status is limited to the "reviewers" group (otherwise 403); other signed-in users have read-only access.
+
+- GET /incidents?status=&limit=&nextToken=
+  Current incident of every shipment, newest first. limit 1-100 (default 50); status OPEN, ESCALATED or RESOLVED.
+  200 {"items": [incident, ...], "nextToken": "..." or null}
+- GET /shipments/{shipment_id}/incident
+  200 {"incident": {...}, "actions": [...], "followups": [...], "notes": [...]}; 404 if the shipment has no incident.
+- GET /shipments/{shipment_id}/readings
+  Latest 100 readings, oldest first, for the chart. 200 {"items": [{"timestamp", "temp_c"}, ...]}
+- POST /incidents/{incident_id}/notes   body {"text": "..."}
+  201 the saved note; 400 if text is empty; 403 if not a reviewer.
+- POST /shipments/{shipment_id}/override   body {"incident_id", "new_status": "RESOLVED" | "ESCALATED", "reason"}
+  200 {"incident_id", "status"}; 400 for a missing field or other status; 403 if not a reviewer;
+  409 if incident_id is no longer the shipment's current incident (it changed since the reviewer loaded it).
+Errors return {"message": "..."}. DynamoDB numbers are returned as JSON numbers.
 
 ## Deviations from the first plan
 - The simulator publishes with boto3 (IAM credentials) instead of device certificates.
