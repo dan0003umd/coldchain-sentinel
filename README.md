@@ -43,7 +43,7 @@ src/reviewer/app.py    # Cognito-protected reviewer API: incidents, detail, read
 dashboard/             # reviewer dashboard (index.html, app.js, api.js, auth.js); runs on mock data locally
 scripts/deploy_dashboard.py # writes stack config, uploads dashboard, invalidates CloudFront
 simulator/sim.py       # sends test readings (7 scenario modes)
-docs/contract.md       # agreed message format, issue definitions, tables, response flow
+docs/contract.md       # agreed message format, issue definitions, tables, response flow, reviewer API
 ```
 
 ## Prerequisites
@@ -247,7 +247,3 @@ sam delete --stack-name coldchain-sentinel --region us-east-1
 - Do not create resources by clicking in the console. Add them to `template.yaml` so the stack stays reproducible.
 - Keep the simulator off when not testing, and keep the billing alarm active.
 
-## Remaining work
-
-Reviewer dashboard notes, manual overrides, and full shipment reading history; accuracy and latency
-measurements; final report and demo.
